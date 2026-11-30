@@ -11,6 +11,7 @@ CPU-only CI still covers it.
 """
 
 import os
+import warnings
 
 import numpy as np
 import pytest
@@ -200,11 +201,12 @@ def test_calculator_fullsf_tensor_switches_to_dense(
         assert len(baseline) == len(compact.HKL_array)
         torch.testing.assert_close(compact.calc_fprotein(Return=True), baseline, **FPROTEIN_TOL)
         assert compact._fullsf_tensor is None
-        if cache_action == "access":
-            table = compact.fullsf_tensor
-        else:
-            table = dense.fullsf_tensor.clone()
-            compact.fullsf_tensor = table
+        with pytest.warns(UserWarning, match="dense calculation"):
+            if cache_action == "access":
+                table = compact.fullsf_tensor
+            else:
+                table = dense.fullsf_tensor.clone()
+                compact.fullsf_tensor = table
         assert compact._fullsf_tensor is table
         torch.testing.assert_close(compact.calc_fprotein(Return=True), baseline, **FPROTEIN_TOL)
         # Public dense edits must take precedence over the compact table thereafter.
@@ -214,6 +216,50 @@ def test_calculator_fullsf_tensor_switches_to_dense(
         torch.testing.assert_close(mutated, dense.calc_fprotein(Return=True), **FPROTEIN_TOL)
         torch.testing.assert_close(mutated, baseline * 0.75, **FPROTEIN_TOL)
         assert compact.fullsf_tensor is table
+
+
+def test_dense_backend_does_not_warn(data_pdb):
+    """Reading or assigning `fullsf_tensor` is silent with the dense backend."""
+    calculator = _calculator(data_pdb, "cpu")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        table = calculator.fullsf_tensor
+        calculator.fullsf_tensor = table
+
+
+@pytest.mark.parametrize("backend,device", CALCULATORS)
+def test_calculator_fullsf_tensor_none_returns_to_tiled(data_pdb, backend, device):
+    """Assigning None drops the cached table, so the tiled backend is used again."""
+    calculator = _calculator(data_pdb, device, fprotein_backend=backend)
+    with pytest.warns(UserWarning, match="dense calculation"):
+        _ = calculator.fullsf_tensor
+    assert calculator._fullsf_tensor is not None
+    calculator.fullsf_tensor = None
+    assert calculator._fullsf_tensor is None
+    with torch.no_grad():
+        calculator.calc_fprotein()
+    assert calculator._fullsf_tensor is None
+
+
+@pytest.mark.parametrize("backend,device", CALCULATORS)
+def test_calc_fprotein_batch_keeps_tiled_backend(data_pdb, backend, device):
+    """`calc_fprotein_batch` must not cache the per-atom table (and so switch to dense)."""
+    dense = _calculator(data_pdb, device, fprotein_backend="dense")
+    compact = _calculator(data_pdb, device, fprotein_backend=backend)
+    positions = dense.atom_pos_orth.detach()
+    batch = torch.stack([positions, positions + 0.1])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with torch.no_grad():
+            actual = compact.calc_fprotein_batch(batch, Return=True)
+    assert compact._fullsf_tensor is None
+    with torch.no_grad():
+        expected = dense.calc_fprotein_batch(batch, Return=True)
+        torch.testing.assert_close(actual, expected, **FPROTEIN_TOL)
+        torch.testing.assert_close(
+            compact.calc_fprotein(Return=True), dense.calc_fprotein(Return=True), **FPROTEIN_TOL
+        )
+    assert compact._fullsf_tensor is None
 
 
 @pytest.mark.parametrize("backend,device", CALCULATORS)

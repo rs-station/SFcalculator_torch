@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Optional, List, NamedTuple
 import gemmi
 import time
+import warnings
 import numpy as np
 import torch
 import reciprocalspaceship as rs
@@ -600,20 +601,42 @@ class SFcalculator(object):
 
         The table is cached, so in-place edits to it persist. Once it exists (after reading or
         assigning this attribute), `calc_fprotein` uses it with the dense calculation whatever
-        `fprotein_backend` is, so such edits take effect. `calc_fprotein_batch` always uses it.
+        `fprotein_backend` is, so such edits take effect. With the "streamed" or "compiled"
+        backend this brings back the dense memory cost, so a warning is issued; assign `None`
+        to drop the table and return to the tiled backend.
         """
         if self._fullsf_tensor is None:
-            # Create outside inference mode: the cached table must stay usable for
-            # later gradient calculations and in-place edits.
-            with torch.inference_mode(False):
-                self._fullsf_tensor = self._scattering_by_type.index_select(
-                    0, self._atom_type_indices
-                )
+            self._fullsf_tensor = self._build_fullsf_tensor()
+            self._warn_dense_fallback("Reading")
         return self._fullsf_tensor
 
     @fullsf_tensor.setter
     def fullsf_tensor(self, value):
         self._fullsf_tensor = value
+        if value is not None:
+            self._warn_dense_fallback("Assigning")
+
+    def _build_fullsf_tensor(self):
+        """Per-atom scattering table [N_atoms, N_HKLs], gathered from the per-type table (not cached)."""
+        # Create outside inference mode: a cached table must stay usable for
+        # later gradient calculations and in-place edits.
+        with torch.inference_mode(False):
+            return self._scattering_by_type.index_select(0, self._atom_type_indices)
+
+    def _warn_dense_fallback(self, action):
+        """Warn that a cached `fullsf_tensor` switches a tiled backend back to the dense calculation."""
+        if self.fprotein_backend == "dense":
+            return
+        table = self._fullsf_tensor
+        size_gib = table.numel() * table.element_size() / 2**30
+        warnings.warn(
+            f"{action} `fullsf_tensor` caches the per-atom scattering table "
+            f"{tuple(table.shape)} ({size_gib:.2f} GiB), so `calc_fprotein` now uses the dense "
+            f"calculation instead of fprotein_backend={self.fprotein_backend!r}, with the dense "
+            "memory cost. Set `fullsf_tensor = None` to return to the tiled backend.",
+            UserWarning,
+            stacklevel=3,
+        )
 
     def _get_compiled_reciprocal_inputs(self):
         """
@@ -1399,10 +1422,15 @@ class SFcalculator(object):
             atoms_position_batch, self.orth2frac_tensor.T, 1
         )  # [N_batch, N_atoms, N_dim=3]
 
+        # Use the cached per-atom table if there is one (so in-place edits apply), but do
+        # not cache a new one: that would switch `calc_fprotein` back to the dense calculation.
+        fullsf_tensor = self._fullsf_tensor
+        if fullsf_tensor is None:
+            fullsf_tensor = self._build_fullsf_tensor()
         self.Fprotein_asu_batch = F_protein_batch(
             self.Hasu_array,
             self.dr2asu_array,
-            self.fullsf_tensor,
+            fullsf_tensor,
             self.R_G_tensor_stack,
             self.T_G_tensor_stack,
             self.orth2frac_tensor,

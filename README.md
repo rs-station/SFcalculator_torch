@@ -44,10 +44,30 @@ fprotein = calculator.calc_fprotein(Return=True)
 | `"streamed"` | CPU, CUDA | any order | Recomputes tiles during backward: less memory, more compute |
 | `"compiled"` | CUDA | first order | `"streamed"` with tiles compiled by `torch.compile`; compiles on first use and needs a working CUDA `torch.compile` setup (see below) |
 
+![Peak GPU memory and time of the F_protein backends](https://raw.githubusercontent.com/rs-station/SFcalculator_torch/master/docs/images/backend_scaling.png)
+
+Forward + backward pass (gradients w.r.t. coordinates) on 31 PDB entries with 21 space groups
+(P1 to F432), 439 to 34,489 atoms and 3k to 711k reflections, on one H100. The dense backend's
+memory grows with N(reflections) × N(atoms) × N(sym ops) until it runs out of memory. The tiled
+backends ran every entry, peaking at 24.5 GiB (streamed) and 5.1 GiB (compiled) with
+`reflection_chunk_size=8192`, or 6.3 and 3.4 GiB with the default 2048, and give the same
+structure factors, gradients and R factors as dense.
+
 Larger tiles use more memory; inputs and outputs still scale with the number of reflections.
 Do not modify the inputs before backward has finished. Reading or assigning `fullsf_tensor`
-switches the calculator back to the dense calculation, so in-place edits to it keep working;
-`calc_fprotein_batch` always uses the dense calculation.
+caches the full per-atom table and switches the calculator back to the dense calculation (with
+its memory cost), so in-place edits to it keep working; a warning is issued when this happens,
+and assigning `fullsf_tensor = None` returns to the tiled backend. `calc_fprotein_batch` always
+uses the dense calculation, but does not switch `calc_fprotein` back to it.
+
+**Compile time of `"compiled"`.** The first call compiles the tile kernels, which can take
+minutes, and the cost grows with the number of symmetry operators: in our benchmarks on an H100,
+roughly 10–60 s for space groups with up to 9 operators and about 500 s for F432 (96 operators).
+It recompiles for every new signature, e.g. with vs. without gradients, B factors or
+occupancies requiring grad, or a different model or last-tile shape; compiled kernels are cached
+only within the process (plus the on-disk Inductor cache). Its speed advantage also shrinks with
+many symmetry operators: with 24–48 operators it runs at about the dense speed. Use it for long
+refinements where the compilation is amortized, and `"streamed"` for short or one-off calculations.
 
 The `"compiled"` backend needs a working CUDA `torch.compile` setup. On first use, Triton
 builds a small C helper and compiles kernels, which requires a C compiler, the CUDA headers
