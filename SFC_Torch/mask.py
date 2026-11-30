@@ -1,5 +1,8 @@
 import torch
 
+# Largest number of voxels passed to torch.quantile for the solvent mask cutoff.
+QUANTILE_SAMPLE_SIZE = 5_000_000
+
 
 def reciprocal_grid(Hp1_array, Fp1_tensor, gridsize, batchsize=None):
     """
@@ -57,27 +60,46 @@ def rsgrid2realmask(rs_grid, solvent_percent=0.50, exponent=50.0, Batch=False):
     torch.float32 tensor
     The solvent mask grid in real space, solvent voxels have value close to 1, while protein voxels have value close to 0.
     """
-    SAMPLE_SIZE = 5_000_000
     real_grid = torch.real(torch.fft.fftn(rs_grid, dim=(-3, -2, -1)))
     real_grid_norm = (real_grid - torch.mean(real_grid)) / torch.std(real_grid)
-    if Batch:
-        num_elements = real_grid_norm[0].numel()
-        if num_elements > SAMPLE_SIZE:
-            indices = torch.randperm(num_elements, device=real_grid_norm.device)[:SAMPLE_SIZE]
-            sample = real_grid_norm[0].flatten()[indices].float()
-            CUTOFF = torch.quantile(sample, solvent_percent)
-        else:
-            CUTOFF = torch.quantile(real_grid_norm[0].flatten(), solvent_percent)
-    else:
-        num_elements = real_grid_norm.numel()
-        if num_elements > SAMPLE_SIZE:
-            indices = torch.randperm(num_elements, device=real_grid_norm.device)[:SAMPLE_SIZE]
-            sample = real_grid_norm.flatten()[indices].float()
-            CUTOFF = torch.quantile(sample, solvent_percent)
-        else:
-            CUTOFF = torch.quantile(real_grid_norm.flatten(), solvent_percent)
+    # With Batch, the cutoff of the first model is used for the whole batch.
+    reference = real_grid_norm[0] if Batch else real_grid_norm
+    CUTOFF = mask_cutoff(reference, solvent_percent, sample_size=QUANTILE_SAMPLE_SIZE)
     real_grid_mask = torch.sigmoid((CUTOFF - real_grid_norm) * exponent)
     return real_grid_mask
+
+
+def mask_cutoff(real_grid_norm, solvent_percent, sample_size=QUANTILE_SAMPLE_SIZE):
+    """
+    Density cutoff of the solvent mask: the `solvent_percent` quantile of the grid values.
+
+    Grids with more than `sample_size` voxels use every k-th voxel (a deterministic, evenly
+    spaced subsample), since `torch.quantile` has an input size limit. The cutoff is
+    detached from the autograd graph: as a quantile, its gradient flows only through the one
+    or two voxels at the quantile, which change discontinuously with the model, so keeping it
+    would make gradients of anything downstream of the mask jump between nearly identical
+    inputs. The mask still depends differentiably on the model through the voxel values.
+
+    Parameters:
+    -----------
+    real_grid_norm: torch.float32 tensor
+        Normalized real space grid
+
+    solvent_percent: 0 - 1 float
+        The approximate volume percentage of solvent in the system
+
+    sample_size: int, default 5,000,000
+        Maximum number of voxels passed to `torch.quantile`
+
+    Return:
+    -------
+    0-dim torch.float32 tensor, without gradient
+    """
+    values = real_grid_norm.detach().flatten()
+    if values.numel() > sample_size:
+        stride = -(-values.numel() // sample_size)  # ceil division
+        values = values[::stride]
+    return torch.quantile(values.float(), solvent_percent)
 
 
 def realmask2Fmask(real_grid_mask, H_array, cell_volume=1.0, batchsize=None):
