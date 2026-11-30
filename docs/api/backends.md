@@ -2,7 +2,9 @@
 
 `SFcalculator.calc_fprotein` dispatches to one of three implementations, chosen with
 `fprotein_backend` (see [Large models and memory](../guide/large-models.md)). They can also
-be called directly on tensors.
+be called directly on tensors. The streamed and compiled backends were contributed by
+[Joren Retel](https://github.com/jorenretel)
+([#38](https://github.com/rs-station/SFcalculator_torch/pull/38)).
 
 ## Dense
 

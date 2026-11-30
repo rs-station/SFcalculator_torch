@@ -6,6 +6,13 @@ builds several atoms-by-reflections tensors at once and keeps them for the backw
 which can exhaust GPU memory for large models. Two opt-in backends process the reflections
 in tiles instead, so their working memory scales with N(atoms) × `reflection_chunk_size`.
 
+!!! tip "Contributed by Joren Retel"
+    The `"streamed"` and `"compiled"` backends were designed, implemented and benchmarked by
+    [Joren Retel](https://github.com/jorenretel) in
+    [#38](https://github.com/rs-station/SFcalculator_torch/pull/38), after running out of GPU
+    memory in cryo-EM refinement with [ROCKET](https://github.com/rs-station/ROCKET).
+    Thank you, Joren!
+
 ## Choosing a backend
 
 ```python

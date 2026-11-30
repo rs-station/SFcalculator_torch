@@ -37,8 +37,8 @@ X-ray crystallography or cryo-EM data.
   [reciprocalspaceship](https://rs-station.github.io/reciprocalspaceship/)), all 230 space
   groups; export to MTZ and PDB.
 - **GPU and large models**: runs on CUDA; memory-bounded `"streamed"` and `"compiled"`
-  backends handle models with tens of thousands of atoms and hundreds of thousands of
-  reflections on a single GPU.
+  backends (contributed by [Joren Retel](https://github.com/jorenretel)) handle models
+  with tens of thousands of atoms and hundreds of thousands of reflections on a single GPU.
 - **Anomalous scattering** (f′, f″ from Cromer-Liberman), **cryo-EM** mode with electron
   scattering factors, and **batched** calculations for ensembles.
 

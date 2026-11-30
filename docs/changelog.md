@@ -5,7 +5,7 @@
 ### New
 
 - **Memory-bounded F_protein backends** ([#38](https://github.com/rs-station/SFcalculator_torch/pull/38),
-  by [@jorenretel](https://github.com/jorenretel)). New `SFcalculator` arguments
+  contributed by Joren Retel, [@jorenretel](https://github.com/jorenretel)). New `SFcalculator` arguments
   `fprotein_backend` (`"dense"`, `"streamed"`, `"compiled"`) and `reflection_chunk_size`.
   `"streamed"` processes reflections in tiles with gradient checkpointing; `"compiled"`
   additionally compiles the tiles with `torch.compile` (CUDA, first-order gradients). The

@@ -31,7 +31,9 @@ For walkthrough tutorials, see https://rs-station.org/SFcalculator_torch/tutoria
 
 By default, `calc_fprotein` builds several atoms-by-reflections tensors at once, which can
 run out of memory for large models. The opt-in `"streamed"` and `"compiled"` backends process
-reflections in tiles instead, so this working memory scales with atoms × `reflection_chunk_size`:
+reflections in tiles instead, so this working memory scales with atoms × `reflection_chunk_size`.
+These backends were contributed by [Joren Retel](https://github.com/jorenretel)
+([#38](https://github.com/rs-station/SFcalculator_torch/pull/38)):
 
 ```python
 from SFC_Torch import SFcalculator
