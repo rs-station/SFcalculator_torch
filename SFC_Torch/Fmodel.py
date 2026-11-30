@@ -50,7 +50,27 @@ class _ReciprocalInputs(NamedTuple):
 
 class SFcalculator(object):
     """
-    A class to formalize the structural factor calculation.
+    Differentiable structure factor calculator for an atomic model.
+
+    Computes ``F_model = k_total * (F_protein + k_mask * F_mask)`` in PyTorch, where
+    ``F_protein`` is the direct-summation structure factor of the atomic model, ``F_mask``
+    the structure factor of a bulk-solvent mask, and ``k_total``/``k_mask`` per-resolution-bin
+    scales. Every step is a PyTorch operation, so gradients flow back to the atomic
+    coordinates, B-factors and occupancies.
+
+    A typical workflow is:
+
+    ```python
+    sfc = SFcalculator("model.pdb", "data.mtz", expcolumns=["FP", "SIGFP"])
+    sfc.inspect_data()     # solvent fraction and grid size for the mask
+    sfc.calc_fprotein()    # F_protein
+    sfc.calc_fsolvent()    # F_mask
+    sfc.get_scales_adam()  # fit k_iso, k_mask, u_aniso per resolution bin
+    sfc.summarize()        # R_work / R_free table
+    ```
+
+    Without experimental data (``mtzdata=None``), give ``dmin``: the calculator then
+    works on all Miller indices of the reciprocal asymmetric unit to that resolution.
     """
 
     def __init__(
@@ -71,57 +91,55 @@ class SFcalculator(object):
         reflection_chunk_size: int = 2048,
     ) -> None:
         """
-        Initialize with necessary reusable information, like spacegroup, unit cell info, HKL_list, et.c.
+        Set up symmetry, unit cell, Miller indices, scattering factors and (optionally) data.
 
-        Parameters:
-        -----------
-        pdbmodel: str | PDBParser
-            path to the PDB file or an instance of PDBparser. Will use its unit cell info, space group info, atom name info,
-            atom position info, atoms B-factor info and atoms occupancy info to initialize the instance.
-
-        mtzdata: str | rs.Dataset 
-            path to the mtz data or instance of rs.Dataset, will use the HKL list in the mtz instead, override dmin with an inference
-            also support reflection data in cif file
-    
-        n_bins: str, default 10
-            Number of resolution bins used in the reciprocal space
-        
-        dmin: float | None
-            highest resolution in the map in Angstrom, to generate Miller indices in recirpocal ASU
-
-        anomalous: bool, default False
-            Whether or not to include anomalous scattering in the calculation
-
-        wavelength: float | None
-            The wavelength of scattering source in A
-
-        set_experiment: bool, default True
-            Whether or not to set Fo, SigF, free_flag and Outlier from the experimental mtz file. It only works when
-            the mtzfile_dir is not None
-
-        expcolumns: List[str], default ['FP', 'SIGFP']
-            list of column names used as expeimental data
-
-        freeflag: str, default "FreeR_flag"
-            column names used as free flag, default "FreeR_flag". Also could be "FREE" and "R-free-flags" 
-            in Phenix(CNS/XPOLAR) convention
-        
-        testset_value: int, default 0
-            Test set values in the freeflag column
-
-        device: torch.device
-
-        mode: str, default xray
-            xray or cryoem, use xray atomic factors or elelctron atomic factors
-
-        fprotein_backend: str, default "dense"
-            How `calc_fprotein` computes the protein structure factor. "dense" is the original
-            calculation. "streamed" processes reflections in tiles of `reflection_chunk_size`
-            to bound memory, recomputing the tiles during backward. "compiled" is "streamed" with
-            tiles compiled by torch.compile; CUDA only, first-order gradients only.
-
-        reflection_chunk_size: int, default 2048
-            Number of reflections per tile for the "streamed" and "compiled" backends. Larger tiles use more memory.
+        Parameters
+        ----------
+        pdbmodel : str or PDBParser
+            Path to a PDB or mmCIF file, or a `PDBParser` instance. Provides the unit cell,
+            space group, atom types, coordinates, B-factors and occupancies.
+        mtzdata : str or rs.DataSet, optional
+            Reflection data: a path to an MTZ file, a path to an SF-CIF file (``.cif``), or a
+            ``reciprocalspaceship`` DataSet. Its Miller indices define the HKL list. If the
+            unit cell or space group differ from the model's, those of the data are used.
+        n_bins : int, default 10
+            Number of resolution bins (logarithmic binning) used for the scales.
+        dmin : float, optional
+            High-resolution limit in Å. Required without ``mtzdata``; with ``mtzdata`` it
+            cuts the data at this resolution (default: the data's own limit).
+        anomalous : bool, default False
+            Include anomalous scattering (f', f'' from the Cromer-Liberman equation). The
+            data are then mapped to the anomalous ASU (Friedel mates kept separately).
+            Needs a wavelength (argument, PDB header or MTZ).
+        wavelength : float, optional
+            X-ray wavelength in Å, only used with ``anomalous=True``.
+        set_experiment : bool, default True
+            Read the amplitudes, sigmas and free flags from ``mtzdata`` (see
+            `set_experiment`). Ignored without ``mtzdata``.
+        expcolumns : list of str, default ["FP", "SIGFP"]
+            Names of the amplitude and sigma columns in ``mtzdata``. They must be
+            amplitudes, not intensities.
+        freeflag : str, default "FreeR_flag"
+            Name of the free-set flag column, e.g. "FreeR_flag" (CCP4), "FREE" or
+            "R-free-flags" (PHENIX). If the column is missing, all reflections are used as
+            the working set (and R_free is NaN).
+        testset_value : int, default 0
+            Value of ``freeflag`` that marks the test (free) set.
+        device : torch.device, default first GPU if available, else CPU
+            Device of all tensors.
+        mode : {"xray", "cryoem"}, default "xray"
+            Use X-ray (IT92) or electron (International Tables C 4.3.2.2) atomic
+            scattering factors. In "cryoem" mode the HKL list of ``mtzdata`` is used as is,
+            without mapping to a reciprocal ASU.
+        fprotein_backend : {"dense", "streamed", "compiled"}, default "dense"
+            How `calc_fprotein` computes the protein structure factor. "dense" is the
+            original calculation. "streamed" processes reflections in tiles of
+            ``reflection_chunk_size`` to bound memory, recomputing the tiles during
+            backward. "compiled" is "streamed" with tiles compiled by ``torch.compile``;
+            CUDA only, first-order gradients only.
+        reflection_chunk_size : int, default 2048
+            Number of reflections per tile for the "streamed" and "compiled" backends.
+            Larger tiles use more memory but run faster.
         """
         
         self.fprotein_backend = _check_fprotein_backend(fprotein_backend)
@@ -145,7 +163,15 @@ class SFcalculator(object):
 
     def init_pdb(self, pdbmodel: str | PDBParser):
         """
-        set pdb topology, symmetry operations, unit_cell properties, and initialize model coordinates
+        Load the atomic model and set the coordinate, B-factor and occupancy tensors.
+
+        Called by the constructor. With ``anomalous=True``, the wavelength is also read from
+        the PDB header if available.
+
+        Parameters
+        ----------
+        pdbmodel : str or PDBParser
+            Path to a PDB/mmCIF file, or a `PDBParser` instance.
         """
         if isinstance(pdbmodel, str):
             self._pdb = PDBParser(pdbmodel)  # sfc.PDBparser object
@@ -184,6 +210,7 @@ class SFcalculator(object):
 
     @property
     def space_group(self):
+        """Space group of the model (``gemmi.SpaceGroup``); assign a new one to update the symmetry operators."""
         return self._pdb.spacegroup
     
     @space_group.setter
@@ -193,6 +220,7 @@ class SFcalculator(object):
     
     @property
     def unit_cell(self):
+        """Unit cell of the model (``gemmi.UnitCell``); assign a new one to update the cell matrices."""
         return self._pdb.cell
     
     @unit_cell.setter
@@ -240,6 +268,7 @@ class SFcalculator(object):
     
     @property
     def atom_pos_orth(self):
+        """Orthogonal (Cartesian) atom coordinates in Å, tensor of shape [N_atoms, 3]."""
         return self._atom_pos_orth
     
     @atom_pos_orth.setter
@@ -251,6 +280,7 @@ class SFcalculator(object):
     
     @property
     def atom_b_iso(self):
+        """Isotropic B-factors in Å², tensor of shape [N_atoms]."""
         return self._atom_b_iso
     
     @atom_b_iso.setter
@@ -260,6 +290,11 @@ class SFcalculator(object):
     
     @property
     def atom_aniso_uw(self):
+        """
+        Anisotropic displacement matrices U in Å², tensor of shape [N_atoms, 3, 3].
+
+        Atoms whose matrix is all zero use the isotropic B-factor instead.
+        """
         return self._atom_aniso_uw
     
     @atom_aniso_uw.setter
@@ -271,6 +306,7 @@ class SFcalculator(object):
 
     @property
     def atom_occ(self):
+        """Occupancies, tensor of shape [N_atoms]."""
         return self._atom_occ
     
     @atom_occ.setter
@@ -301,49 +337,62 @@ class SFcalculator(object):
     
     @property
     def n_atoms(self):
+        """Number of atoms in the model."""
         return len(self.atom_name)
     
     @property
     def unique_atom(self):
+        """List of the distinct element symbols in the model."""
         return list(set(self.atom_name))
     
     def frac2orth(self, frac_pos: torch.Tensor) -> torch.Tensor:
         """
-        Convert fractional coordinates to orthogonal coordinates
+        Convert fractional coordinates to orthogonal coordinates.
 
-        Args:
-            frac_pos: torch.Tensor, [n_points, ..., 3]
-        
-        Returns:
-            orthogonal coordinates, torch.Tensor
+        Parameters
+        ----------
+        frac_pos : torch.Tensor
+            Fractional coordinates, shape [n_points, ..., 3].
+
+        Returns
+        -------
+        torch.Tensor
+            Orthogonal coordinates in Å, same shape as ``frac_pos``.
         """
         orth_pos = torch.einsum("n...x,yx->n...y", frac_pos, self.frac2orth_tensor)
         return orth_pos
     
     def orth2frac(self, orth_pos: torch.Tensor) -> torch.Tensor:
         """
-        Convert orthogonal coordinates to fractional coordinates
+        Convert orthogonal coordinates to fractional coordinates.
 
-        Args:
-            orth_pos: torch.Tensor, [n_points, ..., 3]
-        
-        Returns:
-            fractional coordinates, torch.Tensor
+        Parameters
+        ----------
+        orth_pos : torch.Tensor
+            Orthogonal coordinates in Å, shape [n_points, ..., 3].
+
+        Returns
+        -------
+        torch.Tensor
+            Fractional coordinates, same shape as ``orth_pos``.
         """
         frac_pos = torch.einsum("n...x,yx->n...y", orth_pos, self.orth2frac_tensor)
         return frac_pos
     
     def exp_sym(self, frac_pos: torch.Tensor | None = None) -> torch.Tensor:
         """
-        Apply all symmetry operations to the fractional coordinates
+        Apply all symmetry operations of the space group to fractional coordinates.
 
-        Args:
-            frac_pos, torch.Tensor, [n_points, 3]
-                fractional coordinates of model in single ASU. 
-                If not given, will use self.atom_pos_frac
-        Returns:
-            torch.Tensor, [n_points, n_ops, 3]
-                fractional coordinates of symmetry operated models        
+        Parameters
+        ----------
+        frac_pos : torch.Tensor, optional
+            Fractional coordinates of the asymmetric unit, shape [n_atoms, 3].
+            Defaults to `atom_pos_frac`.
+
+        Returns
+        -------
+        torch.Tensor
+            Symmetry-expanded fractional coordinates, shape [n_atoms, n_ops, 3].
         """
         if frac_pos is None:
             frac_pos = self.atom_pos_frac
@@ -352,7 +401,12 @@ class SFcalculator(object):
     
     def init_mtz(self, mtzdata, N_bins, expcolumns, set_experiment, freeflag, testset_value, dmin):
         """
-        set mtz file for HKL list, resolution and experimental related properties
+        Read reflection data and set the HKL list, resolution bins and (optionally) the data.
+
+        Called by the constructor when ``mtzdata`` is given; see `SFcalculator` for the
+        parameters. Drops reflections with missing ``expcolumns`` and systematic absences,
+        maps the Miller indices to the reciprocal ASU and, if needed, replaces the model's
+        unit cell and space group with those of the data.
         """
 
         if type(mtzdata) == str:
@@ -439,10 +493,29 @@ class SFcalculator(object):
 
     def set_experiment(self, exp_mtz, expcolumns=["FP", "SIGFP"], freeflag="FreeR_flag", testset_value=0, resol_bool=None):
         """
-        Set experimental data for refinement,
-        including Fo, SigF, free_flag, Outlier
+        Set the experimental amplitudes, free flags and outlier flags.
 
-        exp_mtz, rs.Dataset, mtzfile read by reciprocalspaceship
+        Sets ``Fo`` and ``SigF`` (tensors), ``free_flag`` (bool array, True for the test
+        set), the normalized amplitudes ``Eo``, centric flags and ``epsilon`` factors, and
+        ``Outlier`` (bool array): Wilson outliers following Read (1999), i.e. |E| > 4.89
+        for centric and |E| > 3.72 for acentric reflections, plus non-positive amplitudes.
+        Outliers are excluded from the scale fits and R factors.
+
+        Parameters
+        ----------
+        exp_mtz : rs.DataSet
+            Reflection data, already mapped to the reciprocal ASU, in the order of
+            ``HKL_array`` before the resolution cut.
+        expcolumns : list of str, default ["FP", "SIGFP"]
+            Amplitude and sigma columns. Intensities are rejected: convert them to
+            amplitudes first (e.g. French-Wilson); for anomalous data, stack the Friedel
+            mates with ``rs.DataSet.stack_anomalous``.
+        freeflag : str, default "FreeR_flag"
+            Free-set flag column. If missing, every reflection is in the working set.
+        testset_value : int, default 0
+            Flag value of the test set.
+        resol_bool : np.ndarray of bool, optional
+            Reflections of ``exp_mtz`` to keep (the resolution cut).
         """
         if resol_bool is None:
             resol_bool = np.ones_like(self.dHKL, dtype=bool)
@@ -518,6 +591,19 @@ class SFcalculator(object):
         self.Outlier = self.Outlier | nonpositive_Fo 
     
     def init_withoutmtz(self, dmin, n_bins):
+        """
+        Set the HKL list to the reciprocal ASU up to ``dmin``, without data.
+
+        Called by the constructor when no ``mtzdata`` is given. ``HKL_array`` is then
+        None and results are stored in the ``*_asu`` attributes.
+
+        Parameters
+        ----------
+        dmin : float
+            High-resolution limit in Å.
+        n_bins : int
+            Number of resolution bins.
+        """
         if not dmin:
             raise ValueError(
                 "high_resolution dmin OR a reference mtz file should be provided!"
@@ -537,14 +623,18 @@ class SFcalculator(object):
 
     def init_atomic_scattering(self):
         """
-        mode xray: xray atomic scatterring factor
-            A dictionary of atomic structural factor f0_sj of different atom types at different HKL Rupp's Book P280
-            f0_sj = [sum_{i=1}^4 {a_ij*exp(-b_ij* d*^2/4)} ] + c_j
-        
-        mode cryoem: electron atomic scattering factor
-            The electron form factors are parametrized as 5 Gaussians, using coefficients from International Tables 
-            for Crystallography Volume C, edition 2011, table 4.3.2.2 (pp. 282-283), “Elastic atomic scattering 
-            factors of electrons for neutral atoms and s up to 2.0 A–1”. The same parametrization is used in cctbx and in CCP4.
+        Tabulate the atomic scattering factors of each element at every reflection.
+
+        - ``mode="xray"``: X-ray form factors (IT92, four Gaussians plus a constant;
+          Rupp, *Biomolecular Crystallography*, p. 280),
+          ``f0 = sum_i a_i exp(-b_i d*^2 / 4) + c``; with ``anomalous=True`` the
+          Cromer-Liberman f' + i f'' at ``wavelength`` is added.
+        - ``mode="cryoem"``: electron form factors, parametrized as 5 Gaussians with the
+          coefficients of International Tables for Crystallography Vol. C (2011),
+          table 4.3.2.2, as in cctbx and CCP4.
+
+        The factors are stored once per element; the per-atom table is the
+        `fullsf_tensor` property.
         """
         
         if self.anomalous:
@@ -597,7 +687,7 @@ class SFcalculator(object):
     @property
     def fullsf_tensor(self):
         """
-        Per-atom scattering factors, [N_atoms, N_HKLs], built from the per-type table on first access.
+        Per-atom scattering factors, shape [N_atoms, N_HKLs], built from the per-type table on first access.
 
         The table is cached, so in-place edits to it persist. Once it exists (after reading or
         assigning this attribute), `calc_fprotein` uses it with the dense calculation whatever
@@ -718,9 +808,19 @@ class SFcalculator(object):
 
     def inspect_data(self, verbose=False, spacing=4.5):
         """
-        Do an inspection of data, for hints about
-        1. solvent percentage for mask calculation
-        2. suitable grid size
+        Estimate the solvent fraction and the grid size for the bulk-solvent mask.
+
+        Sets ``solventpct`` (fraction of unit-cell grid points not covered by any atom's
+        van der Waals sphere, including symmetry mates) and ``gridsize`` (FFT grid sampling
+        the data at 3x the resolution). `calc_fsolvent` uses both unless they are
+        given explicitly.
+
+        Parameters
+        ----------
+        verbose : bool, default False
+            Print the two values.
+        spacing : float, default 4.5
+            Grid spacing in Å for the solvent-fraction estimate.
         """
         # solvent percentage
         vdw_rad = vdw_rad_tensor(self.atom_name, device=self.device)
@@ -758,31 +858,35 @@ class SFcalculator(object):
         Return=False,
     ):
         """
-        Calculate the structural factor from a single atomic model, without solvent masking
+        Calculate the protein structure factor F_protein of the atomic model (no solvent).
+
+        Uses direct summation over atoms and symmetry operators with the backend chosen by
+        ``fprotein_backend``. Tensors that are given replace the stored model parameters
+        (e.g. `atom_pos_orth`), so gradients flow back to them.
+
+        Sets ``Fprotein_asu`` (all Miller indices of the reciprocal ASU) and, with data,
+        ``Fprotein_HKL`` (in the order of ``HKL_array``). Also resets the stored mask
+        structure factor (``Fmask_HKL`` or ``Fmask_asu``) to zero; call `calc_fsolvent`
+        afterwards, or re-assign a saved mask.
 
         Parameters
         ----------
-        atoms_positions_tensor: 2D [N_atoms, 3] tensor or default None
-            Positions of atoms in the model, in unit of angstrom; If not given, the model stored in attribute `atom_pos_orth` will be used
-
-        atoms_biso_tensor: 1D [N_atoms,] tensor or default None
-            Isotropic B factors of each atoms in the model; If not given, the info stored in attribute `atoms_b_iso` will be used
-
-        atoms_aniso_uw_tensor: 3D [N_atoms, 3, 3] tensor or default None
-            Anisotropic B factors of each atoms in the model, in matrix form; If not given, the info stored in attribute `atoms_aniso_uw` will be used
-
-        atoms_occ_tensor: 1D [N_atoms,] tensor or default None
-            Occupancy of each atoms in the model; If not given, the info stored in attribute `atom_occ` will be used
-
-        NO_Bfactor: Boolean, default False
-            If True, the calculation will not use Bfactor parameterization; Useful when we are parameterizing the ensemble with a true distribution
-
-        Return: Boolean, default False
-            If True, it will return the Fprotein as the function output; Or It will just be saved in the `Fprotein_asu` and `Fprotein_HKL` attributes
+        atoms_position_tensor : torch.Tensor, optional
+            Orthogonal coordinates in Å, shape [N_atoms, 3]. Default: `atom_pos_orth`.
+        atoms_biso_tensor : torch.Tensor, optional
+            Isotropic B-factors, shape [N_atoms]. Default: `atom_b_iso`.
+        atoms_aniso_uw_tensor : torch.Tensor, optional
+            Anisotropic U matrices, shape [N_atoms, 3, 3]. Default: `atom_aniso_uw`.
+        atoms_occ_tensor : torch.Tensor, optional
+            Occupancies, shape [N_atoms]. Default: `atom_occ`.
+        Return : bool, default False
+            Return the result as well as storing it.
 
         Returns
         -------
-        None (Return=False) or Fprotein (Return=True)
+        torch.Tensor or None
+            If ``Return``: complex64 tensor ``Fprotein_HKL`` [N_HKL] with data, or
+            ``Fprotein_asu`` [N_ASU] without.
         """
         # Read and tensor-fy necessary inforamtion
         if not atoms_position_tensor is None:
@@ -844,23 +948,36 @@ class SFcalculator(object):
         Return=False,
     ):
         """
-        Calculate the structure factor of solvent mask in a differentiable way
+        Calculate the bulk-solvent structure factor F_mask from the current F_protein.
+
+        The low-resolution part (d >= ``dmin_mask``) of F_protein is expanded to P1 and
+        Fourier transformed to a real-space map; voxels below the ``solventpct`` quantile of
+        the map become solvent through a steep sigmoid, and the mask is transformed back to
+        give F_mask. F_mask is set to zero for reflections with d <= ``dmin_nonzero``.
+        The mask depends differentiably on the model through the map values; the quantile
+        cutoff itself is treated as a constant (no gradient).
+
+        Run `calc_fprotein` first. Sets ``Fmask_HKL`` (with data) or ``Fmask_asu``.
 
         Parameters
         ----------
-        solventpct: 0 - 1 Float, default None
-            An approximate value of volume percentage of solvent in the unitcell.
-            run `inspect_data` before to use a suggested value
+        solventpct : float, optional
+            Solvent volume fraction (0-1). Default: the value from `inspect_data`.
+        gridsize : list of int, optional
+            Real-space grid size [nx, ny, nz]. Default: the value from `inspect_data`.
+        dmin_mask : float, default 5.0
+            Resolution limit in Å of the F_protein terms used to build the mask.
+        dmin_nonzero : float, default 3.0
+            F_mask is set to zero for reflections with d <= ``dmin_nonzero`` Å.
+        exponent : float, default 10.0
+            Steepness of the sigmoid that turns the map into a mask.
+        Return : bool, default False
+            Return the result as well as storing it.
 
-        gridsize: [Int, Int, Int], default None
-            The size of grid to construct mask map.
-            run `inspect_data` before to use a suggected value
-
-        dmin_mask: np.float32, Default 6 angstroms.
-            Minimum resolution cutoff, in angstroms, for creating the solvent mask
-
-        Return: Boolean, default False
-            If True, it will return the Fmask as the function output; Or It will just be saved in the `Fmask_asu` and `Fmask_HKL` attributes
+        Returns
+        -------
+        torch.Tensor or None
+            If ``Return``: complex64 tensor ``Fmask_HKL`` [N_HKL] or ``Fmask_asu`` [N_ASU].
         """
 
         if solventpct is None:
@@ -1051,6 +1168,21 @@ class SFcalculator(object):
         ]
 
     def init_scales(self, requires_grad=True):
+        """
+        Initialize the per-bin scales ``kisos``, ``kmasks`` and ``uanisos``.
+
+        With experimental data (``Fo``), k_mask and k_iso are found per resolution bin with
+        the root-finding approach and u_aniso with the analytical least-squares solution of
+        Afonine et al. (2013), Acta Cryst. D69, 625-634; ``r_work``/``r_free`` are then
+        updated. Without data, defaults are used (k_iso = 1, k_mask = 0.35, small u_aniso).
+
+        Run `calc_fprotein` and `calc_fsolvent` first.
+
+        Parameters
+        ----------
+        requires_grad : bool, default True
+            Whether the scale tensors require gradients.
+        """
         if hasattr(self, "Fo"):
             self.kmasks, self.kisos = self._init_kmask_kiso(requires_grad=requires_grad)
             self.uanisos = self._init_uaniso(requires_grad=requires_grad)
@@ -1181,6 +1313,34 @@ class SFcalculator(object):
         initialize=True,
         verbose=False,
     ):
+        """
+        Fit the per-bin scales with LBFGS: least squares on |F|, then the R factor.
+
+        The scales (k_iso, k_mask, u_aniso per resolution bin) are fitted on the working
+        set, excluding outliers; F_protein and F_mask are held fixed. If an LBFGS step makes
+        the scales or F_model non-finite, or increases the objective, the scales are
+        restored to their values before that step, a warning is logged and that stage
+        stops. Afterwards the scales are frozen (no gradients) and ``r_work``/``r_free``
+        are updated. Requires experimental data.
+
+        LBFGS converges in few steps but can be sensitive to tiny changes of the inputs;
+        `get_scales_adam` is slower but more stable.
+
+        Parameters
+        ----------
+        ls_steps : int, default 3
+            LBFGS steps on the least-squares loss sum((Fo - |F_model|)^2).
+        r_steps : int, default 3
+            LBFGS steps on R_work.
+        ls_lr : float, default 0.1
+            LBFGS learning rate of the least-squares stage.
+        r_lr : float, default 0.1
+            LBFGS learning rate of the R-factor stage.
+        initialize : bool, default True
+            Start from `init_scales`; otherwise continue from the current scales.
+        verbose : bool, default False
+            Log the loss, R_work and R_free after each step.
+        """
         self._get_scales_lbfgs_LS(ls_steps, ls_lr, verbose, initialize)
         self._get_scales_lbfgs_r(r_steps, r_lr, verbose, initialize=False)
         self.freeze_scales()
@@ -1195,7 +1355,7 @@ class SFcalculator(object):
     
     def unfreeze_scales(self):
         """
-        Do not require grad on scales
+        Require grad on scales
         """
         self.kmasks = [kmask.requires_grad_(True) for kmask in self.kmasks]
         self.kisos = [kiso.requires_grad_(True) for kiso in self.kisos]
@@ -1209,6 +1369,29 @@ class SFcalculator(object):
         initialize=True, 
         verbose=False
     ):
+        """
+        Fit the per-bin scales with Adam on a least-squares loss, bin by bin.
+
+        For each resolution bin, k_iso, k_mask and u_aniso are optimized for ``n_steps``
+        Adam steps on sum((Fo - |F_model|)^2) over a random subset (fraction
+        ``sub_ratio``) of the working reflections, excluding outliers; F_protein and F_mask
+        are held fixed. Afterwards the scales are frozen (no gradients) and
+        ``r_work``/``r_free`` are updated. Requires experimental data. Seed NumPy
+        (``np.random.seed``) for reproducible subsets.
+
+        Parameters
+        ----------
+        lr : float, default 0.01
+            Adam learning rate.
+        n_steps : int, default 100
+            Adam steps per resolution bin.
+        sub_ratio : float, default 0.7
+            Fraction of the reflections of a bin used in each step.
+        initialize : bool, default True
+            Start from `init_scales`; otherwise continue from the current scales.
+        verbose : bool, default False
+            Log the loss and R factors at each step.
+        """
         def adam_opt_i(
             bin_i, index_i, sub_ratio=0.3, lr=0.001, n_steps=100, verbose=False
         ):
@@ -1289,21 +1472,27 @@ class SFcalculator(object):
 
     def calc_ftotal(self, bins=None, Return=True, scale_mode=False):
         """
-        Calculate Ftotal = kiso * exp(-2*pi^2*s^T*Uaniso*s) * (Fprotein + kmask * Fmask)
+        Calculate F_model = k_iso * exp(-2 pi^2 s^T U_aniso s) * (F_protein + k_mask * F_mask).
 
-        kiso, uaniso and kmask are stored for each resolution bin
+        k_iso, k_mask and U_aniso are taken per resolution bin from ``kisos``, ``kmasks`` and
+        ``uanisos`` (set them with `init_scales`, `get_scales_adam` or `get_scales_lbfgs`).
+        Uses the stored ``Fprotein_*`` and ``Fmask_*``, and sets ``Ftotal_HKL`` (with data)
+        or ``Ftotal_asu``.
 
         Parameters
         ----------
-        bins: None or List[int], default None
-            Specify which resolution bins to calculate the ftotal, if None, calculate for all
-
-        Return: Boolean, default True
-            Whether to return the results
+        bins : list of int, optional
+            Resolution bins to calculate; the others stay zero. Default: all bins.
+        Return : bool, default True
+            Return the result as well as storing it.
+        scale_mode : bool, default False
+            Detach F_protein and F_mask, so that only the scales receive gradients
+            (used by the scale fits).
 
         Returns
         -------
-        torch.tensor, complex
+        torch.Tensor or None
+            If ``Return``: complex64 tensor [N_HKL] (with data) or [N_ASU].
         """
         if bins is None:
             bins = range(self.n_bins)
@@ -1331,14 +1520,22 @@ class SFcalculator(object):
     
     def calc_Ec(self, Ftotal_HKL=None):
         """
-        compute normalized magnitudes from Fc
-        
-        Args:
-            Ftotal_HKL (torch.Tensor) : [N_HKL] or [N_batch, N_HKL]
-        
-        Returns:
-            Ec_HKL : [N_HKL] or [N_batch, N_HKL]
-        """ 
+        Normalize model structure factors to E values, per resolution bin.
+
+        E = F / sqrt(epsilon * <|F|^2 / epsilon>_bin), with the epsilon factors of the data.
+        Requires experimental data.
+
+        Parameters
+        ----------
+        Ftotal_HKL : torch.Tensor, optional
+            Complex structure factors, shape [N_HKL] or [N_batch, N_HKL].
+            Default: ``Ftotal_HKL``.
+
+        Returns
+        -------
+        torch.Tensor
+            Normalized complex structure factors Ec, same shape as the input.
+        """
         if Ftotal_HKL is None:
             Ftotal_HKL = self.Ftotal_HKL
 
@@ -1354,13 +1551,23 @@ class SFcalculator(object):
     
     def get_sigmaA(self, Ec_HKL, subset="working"):
         """
-        Compute sigmaA using corr(Eo, Ec)
+        Estimate sigmaA per resolution bin from the correlation of |Eo|^2 and |Ec|^2.
 
-        Args:
-            Ec_HKL (torch.tensor) : [N_HKL] or [N_batch, N_HKL]
-        
-        Returns:
-            sigmaAs [N_bins] or [N_batch, N_bins]
+        sigmaA = sqrt(corr(|Eo|^2, |Ec|^2)), clamped to [0.001, 0.999] before the square
+        root. Outliers are excluded. Not differentiable (Ec is detached).
+
+        Parameters
+        ----------
+        Ec_HKL : torch.Tensor
+            Normalized model structure factors from `calc_Ec`, shape [N_HKL] or
+            [N_batch, N_HKL].
+        subset : {"working", "all"}, default "working"
+            Use the working set only, or the working and test sets.
+
+        Returns
+        -------
+        torch.Tensor
+            sigmaA values, shape [N_bins] or [N_batch, N_bins].
         """
         if subset == "working":
             subset_boolean = (~self.free_flag) & (~self.Outlier)
@@ -1383,7 +1590,14 @@ class SFcalculator(object):
 
     def summarize(self, Ftotal_HKL=None):
         """
-        Print model quality log like phenix.model_vs_data
+        Print R factors and scales per resolution bin, like ``phenix.model_vs_data``.
+
+        Also updates ``r_work`` and ``r_free``. Requires experimental data and scales.
+
+        Parameters
+        ----------
+        Ftotal_HKL : torch.Tensor, optional
+            Model structure factors to evaluate. Default: recomputed with `calc_ftotal`.
         """
         if Ftotal_HKL is None:
             ftotal = self.calc_ftotal(Return=True)
@@ -1409,6 +1623,26 @@ class SFcalculator(object):
         print(f"Number of outliers: {np.sum(self.Outlier):<7d}")
     
     def get_rfactors(self, ftotal=None, mask=None):
+        """
+        Calculate R_work and R_free, excluding outliers.
+
+        R = sum |Fo - |F_model|| / sum Fo over the working (R_work) or test (R_free) set.
+        R_free is NaN if there is no test set. The result is differentiable with respect to
+        ``ftotal``.
+
+        Parameters
+        ----------
+        ftotal : torch.Tensor, optional
+            Complex model structure factors [N_HKL]. Default: a detached copy of
+            ``Ftotal_HKL``.
+        mask : np.ndarray of bool, optional
+            Extra selection of reflections [N_HKL] to include.
+
+        Returns
+        -------
+        tuple of torch.Tensor
+            ``(r_work, r_free)`` as 0-dim tensors.
+        """
         if ftotal is None:
             ftotal = self.Ftotal_HKL.detach().clone()
         if mask is None:
@@ -1423,15 +1657,27 @@ class SFcalculator(object):
 
     def calc_fprotein_batch(self, atoms_position_batch, Return=False, PARTITION=20):
         """
-        Calculate the Fprotein with batched models. Most parameters are similar to `Calc_Fprotein`
+        Calculate F_protein for a batch of coordinate sets that share all other parameters.
 
-        atoms_positions_batch: torch.float32 tensor, [N_batch, N_atoms, 3]
+        B-factors, occupancies and atom types are those of the stored model. Always uses the
+        dense calculation (whatever ``fprotein_backend`` is). Sets ``Fprotein_asu_batch``
+        and, with data, ``Fprotein_HKL_batch``; resets the batched mask to zero.
 
-        PARTITION: Int, default 20
-            To reduce the memory cost during the computation, we divide the batch into several partitions and loops through them.
-            Larger PARTITION will require larger GPU memory. Default 20 will require around 21GB, if N_atoms~2400 and N_HKLs~24000. 
-            Memory scales linearly with PARITION, N_atoms, and N_HKLs.
-            But larger PARTITION will give a smaller wall time, so this is a trade-off.
+        Parameters
+        ----------
+        atoms_position_batch : torch.Tensor
+            Orthogonal coordinates, float32, shape [N_batch, N_atoms, 3].
+        Return : bool, default False
+            Return the result as well as storing it.
+        PARTITION : int, default 20
+            Number of models computed at once. Memory grows linearly with PARTITION,
+            N_atoms and N_HKL (about 21 GB for PARTITION=20, 2,400 atoms and 24,000
+            reflections); larger values are faster.
+
+        Returns
+        -------
+        torch.Tensor or None
+            If ``Return``: complex64 tensor [N_batch, N_HKL] (with data) or [N_batch, N_ASU].
         """
         # Read and tensor-fy necessary information
         atom_pos_frac_batch = torch.tensordot(
@@ -1479,13 +1725,34 @@ class SFcalculator(object):
         PARTITION=10,
     ):
         """
-        Should run after Calc_Fprotein_batch, calculate the solvent mask structure factors in batched manner
-        most parameters are similar to `Calc_Fmask`
+        Calculate F_mask for each model of the batch from `calc_fprotein_batch`.
 
-        PARTITION: Int, default 10
-            To reduce the memory cost during the computation, we divide the batch into several partitions and loops through them.
-            Larger PARTITION will require larger GPU memory. Default 10 will take around 2GB, if gridsize=[160,160,160].
-            Larger PARTITION does not mean smaller wall time, the optimal size is around 10
+        Same as `calc_fsolvent`, applied to every model of the batch. The solvent cutoff
+        of the first model in each partition is used for all models of that partition.
+        Sets ``Fmask_HKL_batch`` (with data) or ``Fmask_asu_batch``.
+
+        Parameters
+        ----------
+        solventpct : float, optional
+            Solvent volume fraction (0-1). Default: the value from `inspect_data`.
+        gridsize : list of int, optional
+            Real-space grid size. Default: the value from `inspect_data`.
+        dmin_mask : float, default 5
+            Resolution limit in Å of the F_protein terms used to build the mask.
+        dmin_nonzero : float, default 3.0
+            F_mask is set to zero for reflections with d <= ``dmin_nonzero`` Å.
+        exponent : float, default 10.0
+            Steepness of the sigmoid that turns the map into a mask.
+        Return : bool, default False
+            Return the result as well as storing it.
+        PARTITION : int, default 10
+            Number of models whose masks are computed at once (about 2 GB for 10 models
+            on a 160^3 grid). Larger values are not faster.
+
+        Returns
+        -------
+        torch.Tensor or None
+            If ``Return``: complex64 tensor [N_batch, N_HKL] or [N_batch, N_ASU].
         """
 
         if solventpct is None:
@@ -1574,20 +1841,22 @@ class SFcalculator(object):
 
     def calc_ftotal_batch(self, bins=None, Return=True):
         """
-        Calculate Ftotal = kiso * exp(-2*pi^2*s^T*Uaniso*s) * (Fprotein + kmask * Fmask)
+        Calculate F_model for every model of the batch, as in `calc_ftotal`.
+
+        Uses ``Fprotein_*_batch`` and ``Fmask_*_batch`` with the current scales and sets
+        ``Ftotal_HKL_batch`` (with data) or ``Ftotal_asu_batch``.
 
         Parameters
         ----------
-        bins: None or List[int], default None
-            Specify which resolution bins to calculate the ftotal, if None, calculate for all
-
-        Return: Boolean, default True
-            Whether to return the results
+        bins : list of int, optional
+            Resolution bins to calculate; the others stay zero. Default: all bins.
+        Return : bool, default True
+            Return the result as well as storing it.
 
         Returns
         -------
-        torch.tensor, complex
-
+        torch.Tensor or None
+            If ``Return``: complex64 tensor [N_batch, N_HKL] or [N_batch, N_ASU].
         """
         if bins is None:
             bins = range(self.n_bins)
@@ -1618,7 +1887,22 @@ class SFcalculator(object):
 
     def prepare_dataset(self, HKL_attr: str, F_attr: str):
         """
-        create a rs.Dataset with HKL list and complex structure factor
+        Export a structure factor attribute as a ``reciprocalspaceship`` DataSet.
+
+        Parameters
+        ----------
+        HKL_attr : str
+            Name of the Miller index attribute, e.g. "HKL_array" or "Hasu_array".
+        F_attr : str
+            Name of the matching complex structure factor attribute, e.g. "Ftotal_HKL",
+            "Fprotein_HKL" or "Fprotein_asu".
+
+        Returns
+        -------
+        rs.DataSet
+            Indexed by H, K, L, with columns ``FMODEL`` (amplitude) and ``PHIFMODEL``
+            (phase in degrees), and the model's cell and space group. Write it with
+            ``.write_mtz(path)``.
         """
         F_out = getattr(self, F_attr)
         HKL_out = getattr(self, HKL_attr)
@@ -1642,7 +1926,15 @@ class SFcalculator(object):
     
     def savePDB(self, outname: str):
         """
-        Write out a PDB with current model coordinates
+        Write the current model (coordinates, B-factors, U, occupancies) to a PDB file.
+
+        The current tensors (e.g. after an optimization) are copied into the underlying
+        `PDBParser`, whose header is replaced by an SFcalculator remark.
+
+        Parameters
+        ----------
+        outname : str
+            Output file path.
         """
         
         self._pdb.set_positions(assert_numpy(self.atom_pos_orth))
@@ -1672,9 +1964,40 @@ def F_protein(
     atom_occ,
 ):
     """
-    Calculate Protein Structural Factor from an atomic model
+    Dense protein structure factor of an atomic model by direct summation.
 
-    atom_pos_frac: 2D tensor, [N_atom, N_dim=3]
+    F(h) = sum_ops sum_atoms occ * f(h) * DWF(h) * exp(2 pi i h . (R x + T)), looping over the
+    symmetry operators; memory scales with N_atoms * N_HKLs. This is the calculation of the
+    "dense" backend of `SFcalculator.calc_fprotein`.
+
+    Parameters
+    ----------
+    HKL_array : np.ndarray
+        Miller indices, shape [N_HKLs, 3].
+    dr2_array : np.ndarray
+        1/d^2 of each reflection, shape [N_HKLs].
+    fullsf_tensor : torch.Tensor
+        Atomic scattering factors per atom, shape [N_atoms, N_HKLs] (float32, or complex64
+        with anomalous scattering).
+    R_G_tensor_stack : torch.Tensor
+        Rotation matrices of the symmetry operators (fractional), shape [N_ops, 3, 3].
+    T_G_tensor_stack : torch.Tensor
+        Translations of the symmetry operators (fractional), shape [N_ops, 3].
+    orth2frac_tensor : torch.Tensor
+        Fractionalization matrix, shape [3, 3].
+    atom_pos_frac : torch.Tensor
+        Fractional coordinates, shape [N_atoms, 3].
+    atom_b_iso : torch.Tensor
+        Isotropic B-factors, shape [N_atoms].
+    atom_aniso_uw : torch.Tensor
+        Anisotropic U matrices, shape [N_atoms, 3, 3]; all-zero rows use ``atom_b_iso``.
+    atom_occ : torch.Tensor
+        Occupancies, shape [N_atoms].
+
+    Returns
+    -------
+    torch.Tensor
+        complex64 structure factors, shape [N_HKLs].
     """
     # F_calc = sum_Gsum_j{ [f0_sj*DWF*exp(2*pi*i*(h,k,l)*(R_G*(x1,x2,x3)+T_G))]} fractional postion, Rupp's Book P279
     # G is symmetry operations of the spacegroup and j is the atoms
@@ -1726,11 +2049,16 @@ def F_protein_batch(
     PARTITION=20,
 ):
     """
-    Calculate Protein Structural Factor from a batch of atomic models
+    Dense protein structure factors of a batch of coordinate sets.
 
-    atom_pos_frac_batch: 3D tensor, [N_batch, N_atoms, N_dim=3]
+    As `F_protein`, but with fractional coordinates ``atom_pos_frac_batch`` of shape
+    [N_batch, N_atoms, 3]; B-factors and occupancies are shared by all models. Models are
+    processed ``PARTITION`` at a time.
 
-    TODO: Support batched B factors
+    Returns
+    -------
+    torch.Tensor
+        complex64 structure factors, shape [N_batch, N_HKLs].
     """
     # F_calc = sum_Gsum_j{ [f0_sj*DWF*exp(2*pi*i*(h,k,l)*(R_G*(x1,x2,x3)+T_G))]} fractional postion, Rupp's Book P279
     # G is symmetry operations of the spacegroup and j is the atoms

@@ -34,12 +34,19 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest", "pytest-cov"]
 dev = ["pytest", "pytest-cov", "build", "twine"]
+docs = [
+    "mkdocs>=1.6,<2",
+    "mkdocs-material>=9.5",
+    "mkdocstrings[python]>=0.29",
+    "mkdocs-jupyter>=0.25",
+    "ruff",
+]
 
 [project.urls]
-Homepage = "https://github.com/Hekstra-Lab/SFcalculator_torch"
-Documentation = "https://hekstra-lab.github.io/SFcalculator_torch/"
-Repository = "https://github.com/Hekstra-Lab/SFcalculator_torch"
-"Bug Tracker" = "https://github.com/Hekstra-Lab/SFcalculator_torch/issues"
+Homepage = "https://github.com/rs-station/SFcalculator_torch"
+Documentation = "https://rs-station.org/SFcalculator_torch/"
+Repository = "https://github.com/rs-station/SFcalculator_torch"
+"Bug Tracker" = "https://github.com/rs-station/SFcalculator_torch/issues"
 
 [tool.setuptools]
 packages = ["SFC_Torch"]

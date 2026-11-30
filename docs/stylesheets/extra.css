@@ -1,0 +1,7 @@
+/* Notebook pages: drop the "In [n]:" prompts on small screens to give code the width. */
+@media screen and (max-width: 600px) {
+  .jp-InputPrompt,
+  .jp-OutputPrompt {
+    display: none !important;
+  }
+}

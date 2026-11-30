@@ -20,8 +20,14 @@ def reciprocal_grid(Hp1_array, Fp1_tensor, gridsize, batchsize=None):
     gridsize: array-like, int
         The size of the grid you want to create, the only requirement is "big enough"
 
-    Return:
-    Reciprocal space unit cell grid, as a torch.complex64 tensor
+    batchsize: int or None, default None
+        If given, ``Fp1_tensor`` has shape [batchsize, N_HKL] and a batch of grids is built
+
+    Returns
+    -------
+    torch.Tensor
+        Reciprocal space unit cell grid(s), complex64, shape ``gridsize`` (or
+        [batchsize, *gridsize])
     """
     grid = torch.zeros(gridsize, device=Fp1_tensor.device, dtype=torch.complex64)
     tuple_index = tuple(torch.tensor(Hp1_array.T, device=Fp1_tensor.device, dtype=int))  # type: ignore
@@ -44,8 +50,8 @@ def rsgrid2realmask(rs_grid, solvent_percent=0.50, exponent=50.0, Batch=False):
     Convert reciprocal space grid to real space solvent mask grid, in a
     fully differentiable way with torch
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     rs_grid: torch.complex64 tensor
         Reciprocal space unit cell grid. Usually the output of reciprocal_grid
 
@@ -55,7 +61,11 @@ def rsgrid2realmask(rs_grid, solvent_percent=0.50, exponent=50.0, Batch=False):
     exponent: int/float
         The scale used in sigmoid function, to make the distribution binary
 
-    Return:
+    Batch: bool, default False
+        ``rs_grid`` is a batch of grids [N_batch, nx, ny, nz]; the cutoff of the first
+        grid is used for all
+
+    Returns
     -------
     torch.float32 tensor
     The solvent mask grid in real space, solvent voxels have value close to 1, while protein voxels have value close to 0.
@@ -80,8 +90,8 @@ def mask_cutoff(real_grid_norm, solvent_percent, sample_size=QUANTILE_SAMPLE_SIZ
     would make gradients of anything downstream of the mask jump between nearly identical
     inputs. The mask still depends differentiably on the model through the voxel values.
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     real_grid_norm: torch.float32 tensor
         Normalized real space grid
 
@@ -91,7 +101,7 @@ def mask_cutoff(real_grid_norm, solvent_percent, sample_size=QUANTILE_SAMPLE_SIZ
     sample_size: int, default 5,000,000
         Maximum number of voxels passed to `torch.quantile`
 
-    Return:
+    Returns
     -------
     0-dim torch.float32 tensor, without gradient
     """
@@ -107,8 +117,8 @@ def realmask2Fmask(real_grid_mask, H_array, cell_volume=1.0, batchsize=None):
     Convert real space solvent mask grid to mask structural factor, in a fully differentiable
     manner
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     real_grid_mask: torch.float32 tensor
         The solvent massk grid in real space unit cell. Usually the output of rsgrid2realmask
 
@@ -120,7 +130,10 @@ def realmask2Fmask(real_grid_mask, H_array, cell_volume=1.0, batchsize=None):
         absolute (electron) scale as the atomic structure factors Fprotein.
         Fmask(h) = (V/N) * sum_j rho_j * exp(2*pi*i*h.r_j)
 
-    Return:
+    batchsize: int or None, default None
+        Set if ``real_grid_mask`` is a batch of grids
+
+    Returns
     -------
     torch.complex64 tensor
     Solvent mask structural factor corresponding to the HKL list in H_array
