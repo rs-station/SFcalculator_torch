@@ -1,0 +1,152 @@
+site_name: SFcalculator
+site_description: Differentiable structure factor calculations in PyTorch, for crystallography and cryo-EM
+site_author: Minhuan Li
+site_url: https://rs-station.org/SFcalculator_torch/
+repo_url: https://github.com/rs-station/SFcalculator_torch
+repo_name: rs-station/SFcalculator_torch
+edit_uri: edit/master/docs/
+copyright: Copyright &copy; Minhuan Li, Kevin M. Dalton, Doeke R. Hekstra. MIT License.
+
+theme:
+  name: material
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - navigation.indexes
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+    - content.code.annotate
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  icon:
+    repo: fontawesome/brands/github
+
+nav:
+  - Home: index.md
+  - Getting started:
+    - Installation: installation.md
+    - Quick start: quickstart.md
+  - User guide:
+    - guide/index.md
+    - Core concepts: guide/concepts.md
+    - Loading models and data: guide/loading.md
+    - Structure factors and scaling: guide/structure-factors.md
+    - Gradients and optimization: guide/gradients.md
+    - Large models and memory: guide/large-models.md
+    - Anomalous scattering: guide/anomalous.md
+    - Cryo-EM mode: guide/cryoem.md
+    - Batches of models: guide/batch.md
+    - Files and downloads: guide/io.md
+    - Validation and performance: guide/validation.md
+  - Tutorials:
+    - tutorials/index.md
+    - X-ray walkthrough (1DUR): tutorials/xray_walkthrough.ipynb
+    - Refining coordinates with gradients: tutorials/refinement.ipynb
+    - Anomalous data (7LVC, SAD): tutorials/anomalous_sad.ipynb
+    - Working with PDBParser: tutorials/pdbparser.ipynb
+    - "Cryo-EM: model vs. map": tutorials/cryoem.ipynb
+  - API reference:
+    - api/index.md
+    - SFcalculator: api/sfcalculator.md
+    - PDBParser: api/pdbparser.md
+    - Downloads: api/fetch.md
+    - F_protein backends: api/backends.md
+    - Symmetry: api/symmetry.md
+    - Solvent mask: api/mask.md
+    - Packing score: api/packingscore.md
+    - Patterson maps: api/patterson.md
+    - Utilities: api/utils.md
+  - FAQ: faq.md
+  - Changelog: changelog.md
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [.]
+          inventories:
+            - https://docs.python.org/3/objects.inv
+            - https://numpy.org/doc/stable/objects.inv
+            - https://pytorch.org/docs/stable/objects.inv
+          options:
+            docstring_style: numpy
+            docstring_section_style: table
+            show_source: true
+            show_root_heading: true
+            show_root_full_path: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            members_order: source
+            merge_init_into_class: true
+            separate_signature: true
+            show_signature_annotations: false
+            signature_crossrefs: true
+            filters: ["!^_"]
+            heading_level: 2
+  - mkdocs-jupyter:
+      execute: false
+      include_source: true
+      ignore_h1_titles: true
+
+markdown_extensions:
+  - abbr
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+extra_javascript:
+  - javascripts/mathjax.js
+  - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
+
+extra_css:
+  - stylesheets/extra.css
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/rs-station/SFcalculator_torch
+    - icon: fontawesome/brands/python
+      link: https://pypi.org/project/SFcalculator-torch/
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn

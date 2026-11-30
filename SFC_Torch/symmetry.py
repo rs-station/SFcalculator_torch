@@ -57,11 +57,14 @@ polar_cases = {
 
 def expand_to_p1(spacegroup, Hasu_array, Fasu_tensor, Batch=False, dmin_mask=6.0, unitcell=None, anomalous=False):
     '''
-    Expand the reciprocal ASU array to a complete p1 unit cell, with phase shift on the Complex Structure Factor
-    In a fully differentiable manner (to Fasu_tensor), with tensorflow
+    Expand structure factors of the reciprocal ASU to the full P1 half sphere.
 
-    Parameters:
-    -----------
+    Applies each symmetry operator to the Miller indices with the matching phase shift,
+    adds Friedel mates (unless ``anomalous``) and keeps the unique indices in the P1 ASU.
+    Differentiable with respect to ``Fasu_tensor``.
+
+    Parameters
+    ----------
     spacegroup: gemmi.SpaceGroup
         A gemmi spacegroup object
 
@@ -76,13 +79,17 @@ def expand_to_p1(spacegroup, Hasu_array, Fasu_tensor, Batch=False, dmin_mask=6.0
         should be in shape [N_batch, N_Hasu]; If False, the Fasu_tensor should be in shape
         [N_Hasu,]
 
-    dmin_mask: np.float32, Default 6 angstroms.
-        Minimum resolution cutoff, in angstroms, for creating the solvent mask
+    dmin_mask: float or None, Default 6 angstroms.
+        Only reflections with d >= dmin_mask are expanded (used for the solvent mask).
+        None keeps all reflections.
+
+    unitcell: gemmi.UnitCell
+        Unit cell, needed for the resolution cut with ``dmin_mask``
 
     anomalous: Boolean, Default False
         If the anomalous scattering is included in the calculation
 
-    Return:
+    Returns
     -------
     Hp1_array, Fp1_tensor
         HKL list in p1 unit cell and corresponding complex structural factor tensor
@@ -253,8 +260,8 @@ def asu2p1_torch(atom_pos_orth, unitcell, spacegroup,
     fractional: boolean, default True
         If True, will return fractional coordinates; Otherwise will return orthogonal coordinates
 
-    Return
-    ------
+    Returns
+    -------
     atom_pos_sym_oped, [N_atoms, N_ops, 3] tensor in either fractional or orthogonal coordinates
     '''
     orth2frac_tensor = torch.tensor(unitcell.fractionalization_matrix.tolist(), device=atom_pos_orth.device, dtype=torch.float32)
@@ -279,13 +286,18 @@ def asu2p1_torch(atom_pos_orth, unitcell, spacegroup,
 
 def get_polar_axis(spacegroup : gemmi.SpaceGroup) -> List[int] | None:
     """
-    Return list of polar axis of a spacegroup
+    Return the polar axes of a space group (axes along which the origin is not fixed).
 
-    Args:
-        spacegroup : gemmi.SpaceGroup
-    
-    Return:
-        List[int] | None
+    Parameters
+    ----------
+    spacegroup : gemmi.SpaceGroup
+        Space group.
+
+    Returns
+    -------
+    list of int or None
+        Indices of the polar axes (0 = a, 1 = b, 2 = c), e.g. ``[1]`` for P 1 21 1 and
+        ``[0, 1, 2]`` for P 1; None if the space group has no polar axis.
     """
     sg_id = spacegroup.number
     return polar_cases.get(sg_id)

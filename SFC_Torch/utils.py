@@ -17,6 +17,7 @@ __all__ = [
 ]
 
 def try_gpu(i=0):
+    """Return ``cuda:i`` if that GPU exists, otherwise the CPU device."""
     if torch.cuda.device_count() >= i + 1:
         return torch.device(f"cuda:{i}")
     return torch.device("cpu")
@@ -32,6 +33,7 @@ def is_list_or_tuple(x):
 
 
 def assert_numpy(x, arr_type=None):
+    """Convert a tensor (detached, moved to CPU), list or tuple to a NumPy array, optionally cast to ``arr_type``."""
     if isinstance(x, torch.Tensor):
         if x.is_cuda:
             x = x.cpu()
@@ -45,6 +47,7 @@ def assert_numpy(x, arr_type=None):
 
 
 def assert_tensor(x, arr_type=None, device=try_gpu()):
+    """Convert a NumPy array, list or tuple to a tensor on ``device``, optionally cast to ``arr_type``."""
     if isinstance(x, np.ndarray):
         x = torch.tensor(x, device=device)
     if is_list_or_tuple(x):
@@ -89,15 +92,12 @@ def diff_array(a, b):
     Parameters
     ----------
     a: array-like
-       Can be N Dimensional
+        Can be N Dimensional
 
     b: array-like
 
-    return_diff: boolean
-       return the set difference or not
-
-    Return
-    ------
+    Returns
+    -------
     Difference Elements
     """
     tuplelist_a = list(map(tuple, a))
@@ -136,15 +136,15 @@ def DWF_iso(b_iso, dr2_array):
     Calculate Debye_Waller Factor with Isotropic B Factor
     DWF_iso = exp(-B_iso * dr^2/4), Rupp P640, dr is dhkl in reciprocal space
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     b_iso: 1D tensor, float32, [N_atoms,]
         Isotropic B factor
 
     dr2_array: numpy 1D array or 1D tensor, [N_HKLs,]
         Reciprocal d*(hkl)^2 array, corresponding to the HKL_array
 
-    Return:
+    Returns
     -------
     A 2D [N_atoms, N_HKLs] float32 tensor with DWF corresponding to different atoms and different HKLs
     """
@@ -158,15 +158,19 @@ def DWF_aniso(aniso_uw, orth2frac_tensor, HKL_tensor):
     DWF_aniso = exp[-2 * pi^2 * (h^T U^* h))]
     U^* = O^(-1) U_w O(-1).T
 
-    Parameters:
-    -----------
-    Ustar: 3D tensor float32, [N_atoms, 3, 3]
-        Anisotropic B factor Uw matrix
-        [[[U11, U12, U13], [U12, U22, U23], [U13, U23, U33]]...], of diffferent particles
+    Parameters
+    ----------
+    aniso_uw : torch.Tensor
+        Anisotropic U matrices in orthogonal coordinates, float32, [N_atoms, 3, 3]:
+        [[[U11, U12, U13], [U12, U22, U23], [U13, U23, U33]], ...]
 
-    HKL_array: tensor of HKL index, [N_HKLs,3]
+    orth2frac_tensor : torch.Tensor
+        Fractionalization matrix, [3, 3]
 
-    Return:
+    HKL_tensor : torch.Tensor
+        Miller indices, [N_HKLs, 3]
+
+    Returns
     -------
     A 2D [N_atoms, N_HKLs] float32 tensor with DWF corresponding to different atoms and different HKLs
     """
@@ -195,8 +199,8 @@ def aniso_scaling(uaniso, reciprocal_cell_paras, HKL_array):
     HKL_array : numpy.array, [N_HKLs, 3]
         array of HKL index
 
-    Return
-    ------
+    Returns
+    -------
     torch.tensor [N_HKLs,]
     """
     HKL_tensor = torch.tensor(HKL_array, device=uaniso.device)

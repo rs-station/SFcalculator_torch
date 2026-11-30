@@ -13,9 +13,18 @@ from .utils import assert_numpy
 
 def hier2array(structure):
     """
-    Convert the hierachical gemmi.structure into arrays of info
+    Flatten the first non-empty model of a ``gemmi.Structure`` into per-atom arrays.
 
-    structure: gemmi.Structure
+    Parameters
+    ----------
+    structure : gemmi.Structure
+        Structure to convert.
+
+    Returns
+    -------
+    tuple
+        ``(atom_pos, atom_b_aniso, atom_b_iso, atom_occ, atom_name, cra_name, atom_altloc,
+        res_id)``; see `PDBParser` for their meaning.
     """
     atom_name = []
     cra_name = []
@@ -66,6 +75,14 @@ def hier2array(structure):
 def array2hier(
     atom_pos, atom_b_aniso, atom_b_iso, atom_occ, atom_name, cra_name, atom_altloc, res_id
 ):
+    """
+    Build a ``gemmi.Structure`` from per-atom arrays (the inverse of `hier2array`).
+
+    Returns
+    -------
+    gemmi.Structure
+        A structure with one model; cell and space group are not set.
+    """
     new_model = gemmi.Model("SFC")
     for i in range(len(cra_name)):
         Chain_i, resnum_i, resname_i, atomname_i = cra_name[i].split("-")
@@ -107,15 +124,30 @@ def array2hier(
 
 class PDBParser(object):
     """
-    Read in the pdb file, and save atom name, atom positions, atom Biso, atom Baniso, atom occupancy in array manner
-    Suppport indexing and gemmi-syntax structure selection
+    Atomic model stored as flat per-atom NumPy arrays, read with gemmi.
+
+    Only the first non-empty model of the file is read. Attributes (one entry per atom):
+
+    - ``atom_pos``: orthogonal coordinates in Å, [N_atoms, 3]
+    - ``atom_b_iso``: isotropic B-factors, [N_atoms]
+    - ``atom_b_aniso``: anisotropic U matrices, [N_atoms, 3, 3] (zeros if no ANISOU)
+    - ``atom_occ``: occupancies, [N_atoms]
+    - ``atom_name``: element symbols, e.g. ``['N', 'C', 'C', 'O', ...]``
+    - ``cra_name``: "chain-residue index-residue name-atom name" labels, e.g. ``'A-0-ALA-CA'``
+    - ``atom_altloc``, ``res_id``: alternate location labels and residue numbers
+
+    plus ``spacegroup`` (``gemmi.SpaceGroup``, P 1 if missing), ``cell``
+    (``gemmi.UnitCell``) and ``pdb_header`` (header lines except CRYST1).
     """
 
     def __init__(self, data):
         """
-        Create an PDBparser object from pbdfile
+        Read a model file or convert a gemmi structure.
 
-        data: pdb file path, or gemmi.Structure
+        Parameters
+        ----------
+        data : str or gemmi.Structure
+            Path to a PDB (``.pdb``) or mmCIF (``.cif``) file, or a ``gemmi.Structure``.
         """
         if isinstance(data, str):
             if data.endswith("pdb"):
@@ -153,7 +185,7 @@ class PDBParser(object):
     @property
     def sequence(self):
         """
-        Get one code squence
+        One-letter amino acid sequence, from the residues that contain a CA atom.
         """
         seen = set()
         unique_cras = [x for x in self.cra_name if x not in seen and not seen.add(x)]
@@ -164,7 +196,16 @@ class PDBParser(object):
 
     def to_gemmi(self, include_header=True):
         """
-        Convert the array data to gemmi.Structure
+        Convert the arrays back to a ``gemmi.Structure``.
+
+        Parameters
+        ----------
+        include_header : bool, default True
+            Copy ``pdb_header`` into the structure's remarks.
+
+        Returns
+        -------
+        gemmi.Structure
         """
         st = array2hier(
             self.atom_pos,
@@ -191,37 +232,42 @@ class PDBParser(object):
     
     @property
     def atom_pos_frac(self):
+        """Fractional atom coordinates, [N_atoms, 3]."""
         return self.orth2frac(self.atom_pos)
     
     @property
     def operations(self):
+        """Symmetry operations of the space group (``gemmi.GroupOps``)."""
         return self.spacegroup.operations() 
 
     @property
     def R_G_stack(self):
         """
-        [n_ops, 3, 3], np.ndarray
+        Rotation parts of the symmetry operations (fractional), np.ndarray [n_ops, 3, 3].
         """
         return np.array([np.array(sym_op.rot) / sym_op.DEN for sym_op in self.operations])
     
     @property
     def T_G_stack(self):
         """
-        [n_ops, 3], np.ndarray
+        Translation parts of the symmetry operations (fractional), np.ndarray [n_ops, 3].
         """
         return np.array([np.array(sym_op.tran) / sym_op.DEN for sym_op in self.operations])
     
     def exp_sym(self, frac_pos: np.ndarray | None = None) -> np.ndarray:
         """
-        Apply all symmetry operations to the fractional coordinates
+        Apply all symmetry operations of the space group to fractional coordinates.
 
-        Args:
-            frac_pos, np.ndarray, [n_points, 3]
-                fractional coordinates of model in single ASU. 
-                If not given, will use self.atom_pos_frac
-        Returns:
-            np.ndarray, [n_points, n_ops, 3]
-                fractional coordinates of symmetry operated models
+        Parameters
+        ----------
+        frac_pos : np.ndarray, optional
+            Fractional coordinates of the asymmetric unit, shape [n_atoms, 3].
+            Defaults to `atom_pos_frac`.
+
+        Returns
+        -------
+        np.ndarray
+            Symmetry-expanded fractional coordinates, shape [n_atoms, n_ops, 3].
         """
         if frac_pos is None:
             frac_pos = self.atom_pos_frac
@@ -230,7 +276,12 @@ class PDBParser(object):
 
     def set_spacegroup(self, spacegroup):
         """
-        spacegroup: H-M notation of spacegroup or gemmi.SpaceGroup
+        Set the space group.
+
+        Parameters
+        ----------
+        spacegroup : str or gemmi.SpaceGroup
+            Hermann-Mauguin symbol (e.g. "P 21 21 21") or a ``gemmi.SpaceGroup``.
         """
         if isinstance(spacegroup, str):
             self.spacegroup = gemmi.SpaceGroup(spacegroup)
@@ -239,15 +290,23 @@ class PDBParser(object):
 
     def set_unitcell(self, unitcell):
         """
-        unitcell: gemmi.UnitCell
+        Set the unit cell.
+
+        Parameters
+        ----------
+        unitcell : gemmi.UnitCell
+            New unit cell.
         """
         self.cell = unitcell
 
     def set_positions(self, positions):
         """
-        Set the atom positions with an array
+        Replace the atom coordinates.
 
-        positions: array-like, [Nc, 3]
+        Parameters
+        ----------
+        positions : array-like
+            Orthogonal coordinates in Å, shape [N_atoms, 3].
         """
         assert len(positions) == len(self.atom_pos), "Different atom number!"
         assert len(positions[0]) == 3, "Provide 3D coordinates!"
@@ -255,9 +314,12 @@ class PDBParser(object):
 
     def set_biso(self, biso):
         """
-        Set the B-factors with an array
+        Replace the isotropic B-factors.
 
-        biso: array-like, [Nc,]
+        Parameters
+        ----------
+        biso : np.ndarray
+            B-factors in Å², shape [N_atoms].
         """
         assert len(biso) == len(self.atom_b_iso), "Different atom number!"
         assert biso[0].size == 1, "Provide one biso per atom!"
@@ -265,9 +327,12 @@ class PDBParser(object):
 
     def set_baniso(self, baniso):
         """
-        Set the Anisotropic B-factors with an array
+        Replace the anisotropic displacement matrices.
 
-        baniso: array-like, [Nc,3,3]
+        Parameters
+        ----------
+        baniso : np.ndarray
+            U matrices in Å², shape [N_atoms, 3, 3].
         """
         assert len(baniso) == len(self.atom_b_aniso), "Different atom number!"
         assert baniso[0].shape == (3,3), "Provide a 3*3 matrix per atom!"
@@ -275,9 +340,12 @@ class PDBParser(object):
 
     def set_occ(self, occ):
         """
-        Set the occupancy with an array
+        Replace the occupancies.
 
-        occ: array-like, [Nc,]
+        Parameters
+        ----------
+        occ : np.ndarray
+            Occupancies, shape [N_atoms].
         """
         assert len(occ) == len(self.atom_occ), "Different atom number!"
         assert occ[0].size == 1, "Provide one occupancy per atom!"
@@ -285,9 +353,21 @@ class PDBParser(object):
 
     def selection(self, condition, inplace=False):
         """
-        Do structure selection with gemmi syntax
+        Select atoms with a gemmi selection string.
 
-        condition: str, gemmi selection syntax, see https://gemmi.readthedocs.io/en/latest/analysis.html#selections
+        Parameters
+        ----------
+        condition : str
+            Selection in gemmi syntax (a subset of MMDB's CID syntax), e.g. ``"/1/A/10-20"``,
+            ``"[C,N,O]"`` or ``"(CA)"``; see
+            <https://gemmi.readthedocs.io/en/latest/analysis.html#selections>.
+        inplace : bool, default False
+            Modify this object instead of returning a new one.
+
+        Returns
+        -------
+        PDBParser or None
+            The selected model, unless ``inplace``.
         """
         selection = gemmi.Selection(condition)
         structure = self.to_gemmi(include_header=False)
@@ -311,9 +391,19 @@ class PDBParser(object):
 
     def from_atom_slices(self, atom_slices, inplace=False):
         """
-        Do selection or order change with atom slices
+        Select or reorder atoms by index.
 
-        atom_slices: array_like, index of the atoms you are interested in
+        Parameters
+        ----------
+        atom_slices : array-like of int
+            Indices of the atoms to keep, in the new order.
+        inplace : bool, default False
+            Modify this object instead of returning a new one.
+
+        Returns
+        -------
+        PDBParser or None
+            The selected model, unless ``inplace``.
         """
         if inplace:
             self.atom_pos = self.atom_pos[atom_slices]
@@ -343,7 +433,7 @@ class PDBParser(object):
         
     def move2cell(self):
         """
-        move the current model into the cell by shifting
+        Translate the model by whole unit-cell vectors so that its center lies in the cell.
         """
         frac_mat = np.array(self.cell.fractionalization_matrix.tolist())
         mean_positions_frac = np.dot(frac_mat, np.mean(assert_numpy(self.atom_pos), axis=0))
@@ -352,13 +442,17 @@ class PDBParser(object):
 
     def orth2frac(self, orth_pos: np.ndarray) -> np.ndarray:
         """
-        Convert orthogonal coordinates to fractional coordinates
+        Convert orthogonal coordinates to fractional coordinates.
 
-        Args:
-            orth_pos: np.ndarray, [n_points, ..., 3]
-        
-        Returns:
-            frational coordinates, np.ndarray, [n_points, ..., 3]
+        Parameters
+        ----------
+        orth_pos : np.ndarray
+            Orthogonal coordinates in Å, shape [n_points, ..., 3].
+
+        Returns
+        -------
+        np.ndarray
+            Fractional coordinates, same shape.
         """
         orth2frac_mat = np.array(self.cell.fractionalization_matrix.tolist())
         frac_pos = np.einsum("n...x,yx->n...y", orth_pos, orth2frac_mat)
@@ -366,45 +460,78 @@ class PDBParser(object):
     
     def frac2orth(self, frac_pos: np.ndarray) -> np.ndarray:
         """
-        Convert fractional coordinates to orthogonal coordinates
+        Convert fractional coordinates to orthogonal coordinates.
 
-        Args:
-            frac_pos: np.ndarray, [n_points, ..., 3]
-        
-        Returns:
-            orthogonal coordinates, np.ndarray, [n_points, ..., 3]
+        Parameters
+        ----------
+        frac_pos : np.ndarray
+            Fractional coordinates, shape [n_points, ..., 3].
+
+        Returns
+        -------
+        np.ndarray
+            Orthogonal coordinates in Å, same shape.
         """
         frac2orth_mat = np.array(self.cell.orthogonalization_matrix.tolist())
         orth_pos = np.einsum("n...x,yx->n...y", frac_pos, frac2orth_mat)
         return orth_pos
     
     def savePDB(self, savefilename, include_header=True):
+        """
+        Write the model to a PDB file.
+
+        Parameters
+        ----------
+        savefilename : str
+            Output file path.
+        include_header : bool, default True
+            Write ``pdb_header`` as remarks.
+        """
         structure = self.to_gemmi(include_header=include_header)
         structure.write_pdb(savefilename)
     
     def saveCIF(self, savefilename, include_header=True):
+        """
+        Write the model to an mmCIF file.
+
+        Parameters
+        ----------
+        savefilename : str
+            Output file path.
+        include_header : bool, default True
+            Include ``pdb_header`` as remarks.
+        """
         structure = self.to_gemmi(include_header=include_header)
         structure.make_mmcif_block().write_file(savefilename)
 
 
 def fetch_pdb(idlist, outpath):
     '''
-    Fetch pdb and mtz files from Protein Data Bank, with static urllib
+    Download models, sequences and reflection data from the RCSB PDB.
+
+    For each entry, tries to download the FASTA sequence, the PDB and mmCIF models, the
+    structure-factor file (``-sf.cif``) and the map-coefficient MTZ from the RCSB
+    (``edmaps.rcsb.org``, which is no longer available, so ``with_mtz`` is usually 0).
+    Failed downloads are recorded as 0 in the returned table, not raised.
+
+    With a single ID, all files are written to ``outpath`` directly, e.g.
+    ``outpath/1dur.pdb``, ``outpath/1dur.cif`` and ``outpath/1dur-sf.cif``. With several
+    IDs, they go to the subfolders ``sequences/``, ``model_pdbs/``, ``model_mmcifs/``,
+    ``model_sfcifs/`` and ``reflections/``. The table is also saved as
+    ``outpath/fetchpdb.csv``.
 
     Parameters
     ----------
-    idlist : [str]
-        List of PDB ids
-    
+    idlist : list of str
+        PDB IDs, e.g. ``["1dur"]``.
     outpath : str
+        Existing output directory.
 
     Returns
     -------
-    DataFrame of fetch stats
-
-    pdb files will be saved at outpath/models/
-    mtz files will be saved at outpath/reflections/
-    Record csv file will be saved at outpath/fetchpdb.csv
+    pandas.DataFrame
+        One row per entry, with columns ``code``, ``with_sequence``, ``with_pdb``,
+        ``with_mmcif``, ``with_sfcif`` and ``with_mtz`` (1 = downloaded).
     '''
 
     if len(idlist) > 1:
@@ -485,21 +612,28 @@ def fetch_pdb(idlist, outpath):
 
 def fetch_pdbredo(idlist, outpath):
     '''
-    Fetch re-refined and rebuilt moldes PDB-REDO, with static urllib
-    see https://pdb-redo.eu/download for a full list of entry description for future development
+    Download re-refined models and data from the PDB-REDO databank.
+
+    For each entry, downloads ``<id>_final.pdb``, ``<id>_final.cif``, ``<id>_final.mtz``
+    and ``versions.json`` into ``outpath/pdbredo_db/<id>/``. Failed downloads are recorded
+    as 0, not raised. The table is also saved as ``outpath/fetchpdbredo.csv``. See
+    <https://pdb-redo.eu/download> for the other files of an entry.
+
+    The ``_final.mtz`` contains ``FP``/``SIGFP`` and the free flag column ``FREE``.
+    Note that for TLS-refined entries, ``_final.pdb`` holds only residual B-factors.
 
     Parameters
     ----------
-    idlist : [str]
-        List of PDB ids
-    
+    idlist : list of str
+        PDB IDs.
     outpath : str
+        Output directory.
 
     Returns
     -------
-    DataFrame of fetch stats
-
-    files will be saved at outpath/pdbredo_db/<pdb-id>/xxx
+    pandas.DataFrame
+        One row per entry, with columns ``code``, ``with_pdb``, ``with_cif``, ``with_mtz``
+        and ``with_version`` (1 = downloaded).
     '''
 
     codes = []

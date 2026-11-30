@@ -1,13 +1,18 @@
 # SFcalculator_torch
-![licence](https://img.shields.io/github/license/Hekstra-Lab/SFcalculator_torch)
-![Build](https://github.com/Hekstra-Lab/SFcalculator_torch/workflows/Build/badge.svg)
-[![codecov](https://codecov.io/github/Hekstra-Lab/SFcalculator_torch/branch/master/graph/badge.svg?token=02GUPGPUC1)](https://codecov.io/github/Hekstra-Lab/SFcalculator_torch)
+![licence](https://img.shields.io/github/license/rs-station/SFcalculator_torch)
+![Build](https://github.com/rs-station/SFcalculator_torch/workflows/Build/badge.svg)
+[![codecov](https://codecov.io/gh/rs-station/SFcalculator_torch/branch/master/graph/badge.svg)](https://codecov.io/gh/rs-station/SFcalculator_torch)
 [![PyPI](https://img.shields.io/pypi/v/SFcalculator-torch?color=blue)](https://pypi.org/project/SFcalculator-torch/)
-[![Tutorial](https://img.shields.io/badge/Page-Tutorial-violet)](https://rs-station.github.io/SFcalculator_torch/)
+[![Docs](https://img.shields.io/badge/docs-rs--station.org-violet)](https://rs-station.org/SFcalculator_torch/)
 [![BioRXiv](https://img.shields.io/badge/BioRXiv-10.1101%2F2025.01.12.632630v2-b31b1b?)](https://www.biorxiv.org/content/10.1101/2025.01.12.632630v2)
 
 
-A pytorch implementation of `SFcalculator`. See the [main page](https://github.com/Hekstra-Lab/SFcalculator) for more information.
+Differentiable structure factors in PyTorch: `SFcalculator` computes
+F_model = k_total (F_protein + k_mask F_mask) for an atomic model, including bulk solvent and
+scaling, so that X-ray crystallography and cryo-EM data can be used as a loss for
+coordinates, B-factors, occupancies or deep generative models of structure.
+
+**Documentation: https://rs-station.org/SFcalculator_torch/** (user guide, tutorials and API reference).
 
 To install this package:
 
@@ -20,13 +25,15 @@ To install this package:
     pip install SFcalculator-torch
     ```
  
-For a walkthrough tutorial, check this page: https://rs-station.github.io/SFcalculator_torch/
+For walkthrough tutorials, see https://rs-station.org/SFcalculator_torch/tutorials/
 
 ### Memory-bounded structure factors
 
 By default, `calc_fprotein` builds several atoms-by-reflections tensors at once, which can
 run out of memory for large models. The opt-in `"streamed"` and `"compiled"` backends process
-reflections in tiles instead, so this working memory scales with atoms × `reflection_chunk_size`:
+reflections in tiles instead, so this working memory scales with atoms × `reflection_chunk_size`.
+These backends were contributed by [Joren Retel](https://github.com/jorenretel)
+([#38](https://github.com/rs-station/SFcalculator_torch/pull/38)):
 
 ```python
 from SFC_Torch import SFcalculator
