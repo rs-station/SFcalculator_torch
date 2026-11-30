@@ -44,6 +44,15 @@ fprotein = calculator.calc_fprotein(Return=True)
 | `"streamed"` | CPU, CUDA | any order | Recomputes tiles during backward: less memory, more compute |
 | `"compiled"` | CUDA | first order | `"streamed"` with tiles compiled by `torch.compile`; compiles on first use and needs a working CUDA `torch.compile` setup (see below) |
 
+![Peak GPU memory and time of the F_protein backends](https://raw.githubusercontent.com/rs-station/SFcalculator_torch/master/docs/images/backend_scaling.png)
+
+Forward + backward pass (gradients w.r.t. coordinates) on 31 PDB entries with 21 space groups
+(P1 to F432), 439 to 34,489 atoms and 3k to 711k reflections, on one H100. The dense backend's
+memory grows with N(reflections) × N(atoms) × N(sym ops) until it runs out of memory. The tiled
+backends ran every entry, peaking at 24.5 GiB (streamed) and 5.1 GiB (compiled) with
+`reflection_chunk_size=8192`, or 6.3 and 3.4 GiB with the default 2048, and give the same
+structure factors, gradients and R factors as dense.
+
 Larger tiles use more memory; inputs and outputs still scale with the number of reflections.
 Do not modify the inputs before backward has finished. Reading or assigning `fullsf_tensor`
 caches the full per-atom table and switches the calculator back to the dense calculation (with
