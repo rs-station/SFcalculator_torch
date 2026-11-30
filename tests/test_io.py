@@ -106,3 +106,36 @@ def test_fetchpdb():
     assert exists("../dev/model_pdbs/1cts.pdb")    
     assert exists("../dev/model_mmcifs/1dur.cif")
     assert exists("../dev/model_sfcifs/1dur-sf.cif")
+
+def test_parser_symmetry_and_coordinates(data_pdb):
+    parser = PDBParser(data_pdb)
+    assert len(parser.sequence) > 0 and parser.sequence.isalpha()
+    n_ops = len(parser.R_G_stack)
+    assert parser.R_G_stack.shape == (n_ops, 3, 3)
+    assert parser.T_G_stack.shape == (n_ops, 3)
+    frac = parser.atom_pos_frac
+    np.testing.assert_allclose(parser.frac2orth(frac), parser.atom_pos, atol=1e-4)
+    sym = parser.exp_sym()
+    assert sym.shape == (len(frac), n_ops, 3)
+    np.testing.assert_allclose(sym, parser.exp_sym(frac))
+    np.testing.assert_allclose(sym[:, 0], frac, atol=1e-6)  # first operator is the identity
+
+
+def test_parser_move2cell(data_pdb):
+    parser = PDBParser(data_pdb)
+    parser.set_positions(parser.atom_pos + 1000.0)
+    parser.move2cell()
+    center = parser.atom_pos_frac.mean(axis=0)
+    assert np.all((center >= 0.0) & (center < 1.0))
+
+
+def test_parser_from_structure_and_spacegroup(data_pdb):
+    structure = gemmi.read_pdb(data_pdb)
+    parser = PDBParser(structure)
+    assert parser.spacegroup.hm == gemmi.SpaceGroup(structure.spacegroup_hm).hm
+    parser.set_spacegroup("P 1")
+    assert parser.spacegroup.hm == "P 1"
+    parser.set_spacegroup(gemmi.SpaceGroup("P 21 21 21"))
+    assert parser.spacegroup.hm == "P 21 21 21"
+    with pytest.raises(KeyError):
+        PDBParser(123)

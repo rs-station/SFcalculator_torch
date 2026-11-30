@@ -1072,39 +1072,19 @@ class SFcalculator(object):
         else:
             self.unfreeze_scales()
 
-        def closure():
+        def objective():
             Fmodel = self.calc_ftotal(scale_mode=True)
             Fmodel_mag = torch.abs(Fmodel)
             # LS loss
-            loss = torch.sum(
+            return torch.sum(
                 (
                     self.Fo[(~self.free_flag) & (~self.Outlier)]
                     - Fmodel_mag[(~self.free_flag) & (~self.Outlier)]
                 )
                 ** 2
             )
-            self.lbfgs.zero_grad()
-            loss.backward()
-            return loss
 
-        params = self.kmasks + self.kisos + self.uanisos
-        self.lbfgs = torch.optim.LBFGS(params, lr=lr)
-        loss_track = []
-        for _ in range(n_steps):
-            start_time = time.time()
-            loss = self.lbfgs.step(closure)
-            Fmodel = self.calc_ftotal()
-            r_work, r_free = self.get_rfactors(ftotal=Fmodel)
-            loss_track.append(
-                [assert_numpy(loss), assert_numpy(r_work), assert_numpy(r_free)]
-            )
-            str_ = f"Time: {time.time()-start_time:.3f}"
-            if verbose:
-                logger.info(
-                    f"Scale, {loss_track[-1][0]:.3f}, {loss_track[-1][1]:.3f}, {loss_track[-1][2]:.3f}",
-                    str_,
-                )
-        self.r_work, self.r_free = r_work, r_free
+        loss_track = self._run_scale_lbfgs(objective, n_steps, lr, verbose)
         if return_loss:
             return loss_track
 
@@ -1121,28 +1101,64 @@ class SFcalculator(object):
         else:
             self.unfreeze_scales()
 
-        def closure():
+        def objective():
             Fmodel = self.calc_ftotal(scale_mode=True)
             Fmodel_mag = torch.abs(Fmodel)
             # R factor
-            loss = torch.sum(
+            return torch.sum(
                 torch.abs(
                     self.Fo[(~self.free_flag) & (~self.Outlier)]
                     - Fmodel_mag[(~self.free_flag) & (~self.Outlier)]
                 )
             ) / torch.sum(self.Fo[(~self.free_flag) & (~self.Outlier)])
+
+        loss_track = self._run_scale_lbfgs(objective, n_steps, lr, verbose)
+        if return_loss:
+            return loss_track
+
+    def _run_scale_lbfgs(self, objective, n_steps, lr, verbose):
+        """
+        Minimize `objective()` over the scales (kmasks, kisos, uanisos) with `n_steps` LBFGS steps.
+
+        LBFGS can diverge on these scales: a step can make the scales NaN/inf, or jump to
+        much worse values. After each step the objective is evaluated again; if it, the
+        scales or F_model are not finite, or the objective increased, the scales are
+        restored to their values before that step, a warning is logged and the optimization
+        stops. Sets `self.r_work`, `self.r_free` and returns the loss track,
+        [[loss, r_work, r_free], ...] for the accepted steps (loss before the step).
+        """
+        params = self.kmasks + self.kisos + self.uanisos
+        self.lbfgs = torch.optim.LBFGS(params, lr=lr)
+
+        def closure():
             self.lbfgs.zero_grad()
+            loss = objective()
             loss.backward()
             return loss
 
-        params = self.kmasks + self.kisos + self.uanisos
-        self.lbfgs = torch.optim.LBFGS(params, lr=lr)
+        def finite(*values):
+            return all(bool(torch.all(torch.isfinite(torch.as_tensor(v)))) for v in values)
+
         loss_track = []
-        for _ in range(n_steps):
+        for step in range(n_steps):
             start_time = time.time()
-            loss = self.lbfgs.step(closure)
+            saved = [p.detach().clone() for p in params]
+            loss = self.lbfgs.step(closure)  # objective at the start of the step
+            with torch.no_grad():
+                new_loss = objective()
             Fmodel = self.calc_ftotal()
             r_work, r_free = self.get_rfactors(ftotal=Fmodel)
+            # Not the R factors: R_free is NaN by design when there is no test set.
+            if not finite(loss, new_loss, Fmodel, *params) or bool(new_loss > loss):
+                with torch.no_grad():
+                    for p, value in zip(params, saved):
+                        p.copy_(value)
+                reason = "non-finite values" if not finite(new_loss, Fmodel, *params) else "objective increased"
+                logger.warning(
+                    f"LBFGS scale optimization diverged ({reason}) at step {step + 1}; "
+                    "restored the scales from before that step and stopped."
+                )
+                break
             loss_track.append(
                 [assert_numpy(loss), assert_numpy(r_work), assert_numpy(r_free)]
             )
@@ -1152,9 +1168,9 @@ class SFcalculator(object):
                     f"Scale, {loss_track[-1][0]:.3f}, {loss_track[-1][1]:.3f}, {loss_track[-1][2]:.3f}",
                     str_,
                 )
-        self.r_work, self.r_free = r_work, r_free
-        if return_loss:
-            return loss_track
+        Fmodel = self.calc_ftotal()
+        self.r_work, self.r_free = self.get_rfactors(ftotal=Fmodel)
+        return loss_track
 
     def get_scales_lbfgs(
         self,
